@@ -3,10 +3,11 @@ import Layout from '../../components/Layout'
 import {
   getEmployees, createEmployee, updateEmployee, deleteEmployee
 } from '../../services/employeeService'
-import { getPositionsByDept } from '../../services/positionService'
+import { getPositionsByDept, getPositions } from '../../services/positionService'
 import { getUser } from '../../services/authService'
 import ImportModal from '../../components/ImportModal'
 import MultiSelectDropdown from '../../components/MultiSelectDropdown'
+import { getDepartments } from '../../services/departmentService'  
 
 const PAGE_SIZE = 15
 
@@ -18,12 +19,15 @@ const emptyForm = {
   salaryType: 'HOURLY',
   salaryRate: '',
   monthlyAllowanceOverride: '',
+  paymentMethod: 'CASH',
+  accountNumber: '',
 }
 
 export default function EmployeeList() {
   const [employees, setEmployees]                 = useState([])
   const [departments, setDepartments]             = useState([])
-  const [positions, setPositions]                 = useState([])
+  const [positions, setPositions]                 = useState([])       // used by Add/Edit modal (scoped by selected dept)
+  const [allPositions, setAllPositions]           = useState([])       // used by the filter dropdown — full list, direct fetch
   const [loading, setLoading]                     = useState(true)
   const [search, setSearch]                       = useState('')
   const [refresh, setRefresh]                     = useState(0)
@@ -36,7 +40,6 @@ export default function EmployeeList() {
   const [error, setError]                         = useState('')
   const [success, setSuccess]                     = useState('')
 
-  // ── Filters — now multi-select arrays instead of single strings ──────────
   const [filterDeptIds, setFilterDeptIds]         = useState([])
   const [filterPositionIds, setFilterPositionIds] = useState([])
 
@@ -50,17 +53,15 @@ export default function EmployeeList() {
     const load = async () => {
       setLoading(true)
       try {
-        const empRes = await getEmployees()
+        const [empRes, deptRes, posRes] = await Promise.all([
+          getEmployees(),
+          getDepartments(),
+          getPositions(),   // ← fetch directly instead of deriving from employees
+        ])
         if (!cancelled) {
-          const emps = empRes.data
-          setEmployees(emps)
-
-          const deptMap = new Map()
-          emps.forEach(e => {
-            const d = e.position?.department
-            if (d) deptMap.set(d.departmentId, d)
-          })
-          setDepartments([...deptMap.values()])
+          setEmployees(empRes.data)
+          setDepartments(deptRes.data)
+          setAllPositions(posRes.data)
         }
       } catch (err) {
         console.error('Failed to load', err)
@@ -81,7 +82,6 @@ export default function EmployeeList() {
     } catch { setPositions([]) }
   }
 
-  // ── Filter + pagination ───────────────────────────────────────────────────
   const filtered = employees.filter(e => {
     const matchSearch   = `${e.firstName} ${e.lastName} ${e.username}`.toLowerCase().includes(search.toLowerCase())
     const matchDept     = filterDeptIds.length === 0     || filterDeptIds.includes(e.position?.department?.departmentId)
@@ -92,20 +92,19 @@ export default function EmployeeList() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const paginated  = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
-  // Positions available for the position filter — narrowed by selected depts
-  const availablePositions = [...new Map(
-    employees
-      .filter(e => filterDeptIds.length === 0 || filterDeptIds.includes(e.position?.department?.departmentId))
-      .filter(e => e.position)
-      .map(e => [e.position.positionId, e.position])
-  ).values()]
+  // Positions available for the position filter — narrowed by selected depts,
+  // sourced from the direct getPositions() fetch so brand-new positions with
+  // zero employees assigned still show up.
+  const availablePositions = filterDeptIds.length === 0
+    ? allPositions
+    : allPositions.filter(p => filterDeptIds.includes(p.department?.departmentId))
 
   const handleDeptFilterChange = newDeptIds => {
     setFilterDeptIds(newDeptIds)
     // Drop any selected position filters that no longer belong to the selected depts
     setFilterPositionIds(prev => prev.filter(pid => {
-      const emp = employees.find(e => e.position?.positionId === pid)
-      return newDeptIds.length === 0 || newDeptIds.includes(emp?.position?.department?.departmentId)
+      const pos = allPositions.find(p => p.positionId === pid)
+      return newDeptIds.length === 0 || newDeptIds.includes(pos?.department?.departmentId)
     }))
     setPage(1)
   }
@@ -144,6 +143,7 @@ export default function EmployeeList() {
       departmentId:             f.departmentId             || null,
       salaryRate:               f.salaryRate               !== '' ? Number(f.salaryRate)               : null,
       monthlyAllowanceOverride: f.monthlyAllowanceOverride !== '' ? Number(f.monthlyAllowanceOverride) : null,
+      accountNumber:             f.paymentMethod === 'CASH' ? null : (f.accountNumber || null),
     }
     if (isEdit) delete payload.password
     return payload
@@ -181,6 +181,8 @@ export default function EmployeeList() {
       salaryType:               emp.salaryType               || 'HOURLY',
       salaryRate:               emp.salaryRate               ?? '',
       monthlyAllowanceOverride: emp.monthlyAllowanceOverride ?? '',
+      paymentMethod:            emp.paymentMethod             || 'CASH',
+      accountNumber:            emp.accountNumber             || '',
     })
     if (deptId) {
       try { const res = await getPositionsByDept(deptId); setPositions(res.data) }
@@ -218,7 +220,7 @@ export default function EmployeeList() {
     }
   }
 
-  const colCount = canSeeRole ? 11 : 10
+  const colCount = canSeeRole ? 12 : 11
 
   return (
     <Layout>
@@ -247,7 +249,6 @@ export default function EmployeeList() {
         </div>
       )}
 
-      {/* ── Filters ──────────────────────────────────────────────────────────── */}
       <div className="mb-4 flex gap-3 flex-wrap items-center">
         <div className="relative">
           <i className="bi bi-search absolute left-3 top-2.5 text-gray-400 text-sm"></i>
@@ -278,7 +279,6 @@ export default function EmployeeList() {
         </span>
       </div>
 
-      {/* ── Table ────────────────────────────────────────────────────────────── */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
         {loading ? (
           <div className="text-center text-gray-400 py-12">Loading...</div>
@@ -293,6 +293,7 @@ export default function EmployeeList() {
                 <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Position</th>
                 <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Department</th>
                 <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Salary</th>
+                <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Payment</th>
                 {canSeeRole && <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Role</th>}
                 <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Phone</th>
                 <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Hire Date</th>
@@ -317,6 +318,9 @@ export default function EmployeeList() {
                       monthlySalary={emp.position?.monthlySalary}
                       payBasis={emp.position?.payBasis}
                     />
+                  </td>
+                  <td className="px-4 py-3 text-center">
+                    <PaymentBadge paymentMethod={emp.paymentMethod} accountNumber={emp.accountNumber} />
                   </td>
                   {canSeeRole && (
                     <td className="px-4 py-3 text-center">
@@ -347,7 +351,6 @@ export default function EmployeeList() {
         )}
       </div>
 
-      {/* ── Pagination ───────────────────────────────────────────────────────── */}
       {totalPages > 1 && (
         <div className="flex justify-center items-center gap-2 mt-6">
           <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}
@@ -428,6 +431,23 @@ function SalaryBadge({ salaryType, salaryRate, positionRate, monthlySalary, payB
     <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-500 text-xs font-medium px-2 py-1 rounded-full whitespace-nowrap">
       <i className="bi bi-briefcase"></i>
       {positionRate != null ? `₱${Number(positionRate).toFixed(2)}/hr` : 'Not set'}
+    </span>
+  )
+}
+
+function PaymentBadge({ paymentMethod, accountNumber }) {
+  if (!paymentMethod || paymentMethod === 'CASH') {
+    return (
+      <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-600 text-xs font-semibold px-2 py-1 rounded-full whitespace-nowrap">
+        <i className="bi bi-cash"></i> Cash
+      </span>
+    )
+  }
+  const bankColor = paymentMethod === 'BDO' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
+  return (
+    <span className={`inline-flex items-center gap-1 ${bankColor} text-xs font-semibold px-2 py-1 rounded-full whitespace-nowrap`}
+      title={accountNumber ? `Acct: ${accountNumber}` : ''}>
+      <i className="bi bi-bank"></i> {paymentMethod}{accountNumber ? ` • ${accountNumber}` : ''}
     </span>
   )
 }
@@ -530,6 +550,31 @@ function EmployeeModal({ title, form, onChange, onSubmit, onClose, departments, 
                 {form.monthlyAllowanceOverride && (
                   <p className="text-xs text-blue-600 mt-1">₱{(Number(form.monthlyAllowanceOverride) / 2).toFixed(2)} per cutoff</p>
                 )}
+              </div>
+            )}
+
+            <div className="col-span-2">
+              <label className="block text-sm font-medium text-gray-700 mb-2">Payment Method</label>
+              <div className="grid grid-cols-3 gap-2">
+                {['CASH', 'AUB', 'BDO'].map(method => (
+                  <button key={method} type="button"
+                    onClick={() => onChange({ target: { name: 'paymentMethod', value: method } })}
+                    className={`text-sm font-medium px-3 py-2 rounded-lg border-2 transition
+                      ${form.paymentMethod === method ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-600 hover:border-gray-300'}`}>
+                    {method === 'CASH' ? <><i className="bi bi-cash"></i> Cash</> : <><i className="bi bi-bank"></i> {method}</>}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(form.paymentMethod === 'AUB' || form.paymentMethod === 'BDO') && (
+              <div className="col-span-2">
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  {form.paymentMethod} Account Number <span className="text-red-500">*</span>
+                </label>
+                <input name="accountNumber" value={form.accountNumber} onChange={onChange} required
+                  placeholder="Enter account number"
+                  className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" />
               </div>
             )}
 

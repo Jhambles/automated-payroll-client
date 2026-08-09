@@ -8,6 +8,7 @@ import {
 } from '../../services/positionService'
 import ImportModal from '../../components/ImportModal'
 import MultiSelectDropdown from '../../components/MultiSelectDropdown'
+import { getDepartments } from '../../services/departmentService' 
 
 const emptyForm = {
   title: '',
@@ -47,33 +48,30 @@ export default function PositionList() {
   const pageSize = 10
   const [showImport, setShowImport] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
+useEffect(() => {
+  let cancelled = false
 
-    const load = async () => {
-      setLoading(true)
-      try {
-        const posRes = await getPositions()
-        if (!cancelled) {
-          const posData = posRes.data
-          setPositions(posData)
-
-          const deptMap = new Map()
-          posData.forEach(p => {
-            if (p.department) deptMap.set(p.department.departmentId, p.department)
-          })
-          setDepartments([...deptMap.values()])
-        }
-      } catch (err) {
-        console.error(err)
-      } finally {
-        if (!cancelled) setLoading(false)
+  const load = async () => {
+    setLoading(true)
+    try {
+      const [posRes, deptRes] = await Promise.all([
+        getPositions(),
+        getDepartments(),   // ← fetch departments directly, not derived from positions
+      ])
+      if (!cancelled) {
+        setPositions(posRes.data)
+        setDepartments(deptRes.data)   // ← full scoped department list, including empty ones
       }
+    } catch (err) {
+      console.error(err)
+    } finally {
+      if (!cancelled) setLoading(false)
     }
+  }
 
-    load()
-    return () => { cancelled = true }
-  }, [refresh])
+  load()
+  return () => { cancelled = true }
+}, [refresh])
 
   const filtered = positions.filter(p => {
     const matchSearch = p.title?.toLowerCase().includes(search.toLowerCase())

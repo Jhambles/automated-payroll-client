@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import Layout from '../../components/Layout'
 import { getEmployees, updateEmployee } from '../../services/employeeService'
 import { getDepartments } from '../../services/departmentService'
-import { getPositionsByDept } from '../../services/positionService'
+import { getPositionsByDept, getPositions } from '../../services/positionService'
 import MultiSelectDropdown from '../../components/MultiSelectDropdown'
 import axios from 'axios'
 
@@ -12,7 +12,6 @@ const ROLE_OPTIONS = ROLES.map(r => ({ value: r, label: r }))
 export default function UserManagement() {
   const [users, setUsers]               = useState([])
   const [archived, setArchived]         = useState([])
-  const [departments, setDepartments]   = useState([])
   const [allPositions, setAllPositions] = useState([])
   const [positions, setPositions]       = useState([])
   const [loading, setLoading]           = useState(true)
@@ -46,6 +45,7 @@ export default function UserManagement() {
 
   useEffect(() => {
     getDepartments().then(r => setAllDepartments(r.data)).catch(console.error)
+    getPositions().then(r => setAllPositions(r.data)).catch(console.error)   // ← fetch directly, not derived from employees
   }, [])
 
   useEffect(() => {
@@ -58,17 +58,6 @@ export default function UserManagement() {
           const all = empRes.data
           setUsers(all.filter(e => e.isActive !== false))
           setArchived(all.filter(e => e.isActive === false))
-
-          const deptMap = new Map()
-          const posMap  = new Map()
-          all.forEach(e => {
-            const d = e.position?.department
-            const p = e.position
-            if (d) deptMap.set(d.departmentId, d)
-            if (p) posMap.set(p.positionId, p)
-          })
-          setDepartments([...deptMap.values()])
-          setAllPositions([...posMap.values()])
 
           const adminUsers = all.filter(u =>
             u.systemRole === 'CLERK' || u.systemRole === 'SITE_ADMIN')
@@ -310,7 +299,7 @@ export default function UserManagement() {
 
         <MultiSelectDropdown
           label="Department"
-          options={departments}
+          options={allDepartments}
           selected={filterDeptIds}
           onChange={handleDeptFilterChange}
           getKey={d => d.departmentId}
@@ -468,7 +457,7 @@ export default function UserManagement() {
                   <select name="departmentId" value={editForm.departmentId} onChange={handleEditChange}
                     className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300">
                     <option value="">— Select —</option>
-                    {departments.map(d => <option key={d.departmentId} value={d.departmentId}>{d.name}</option>)}
+                    {allDepartments.map(d => <option key={d.departmentId} value={d.departmentId}>{d.name}</option>)}
                   </select>
                 </div>
                 <EditField label="Email" name="email" value={editForm.email} onChange={handleEditChange} type="email" />
