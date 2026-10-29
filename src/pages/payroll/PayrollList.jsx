@@ -13,6 +13,7 @@ import { getUser } from '../../services/authService'
 import { getDepartments } from '../../services/departmentService'
 import { getPositions } from '../../services/positionService'
 import MultiSelectDropdown from '../../components/MultiSelectDropdown'
+import PayslipPreviewModal from '../../components/PayslipPreviewModal'
 
 const toYMD = d => {
   if (!d) return undefined
@@ -53,6 +54,10 @@ export default function PayrollList() {
   const [deleteTarget, setDeleteTarget] = useState(null) // { payrollId, name, status }
   const [deleteReason, setDeleteReason] = useState('')
   const [deleting, setDeleting] = useState(false)
+
+  // Quick-look preview — only meaningful once a payroll is actually
+  // GENERATED or APPROVED; a PENDING row has no computed pay to check yet.
+  const [previewTarget, setPreviewTarget] = useState(null) // { employeeId }
 
   const navigate = useNavigate()
   const user = getUser()
@@ -215,10 +220,19 @@ export default function PayrollList() {
                       </span>
                     </td>
                     <td className="px-6 py-3 text-center">
-                      <button onClick={() => goToPayslip(emp.employeeId)}
-                        className="bg-blue-600 text-white text-xs px-3 py-1.5 rounded-lg">
-                        View Payslip
-                      </button>
+                      <div className="flex items-center justify-center gap-2">
+                        {(emp.payrollStatus === 'GENERATED' || emp.payrollStatus === 'APPROVED') && (
+                          <button onClick={() => setPreviewTarget({ employeeId: emp.employeeId })}
+                            title="Quick preview"
+                            className="border border-blue-600 text-blue-600 hover:bg-blue-50 text-xs px-2 py-1.5 rounded-lg">
+                            <i className="bi bi-eye"></i>
+                          </button>
+                        )}
+                        <button onClick={() => goToPayslip(emp.employeeId)}
+                          className="bg-blue-600 text-white text-xs px-3 py-1.5 rounded-lg">
+                          View Payslip
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -231,6 +245,16 @@ export default function PayrollList() {
             </table>
           )}
         </div>
+
+        {previewTarget && (
+          <PayslipPreviewModal
+            employeeId={previewTarget.employeeId}
+            weekStart={toYMD(rangeStart)}
+            weekEnd={toYMD(rangeEnd)}
+            onClose={() => setPreviewTarget(null)}
+            onViewFull={() => { const id = previewTarget.employeeId; setPreviewTarget(null); goToPayslip(id) }}
+          />
+        )}
       </Layout>
     )
   }
@@ -318,7 +342,8 @@ export default function PayrollList() {
                     checked={selected.length === filtered.length && filtered.length > 0}
                     onChange={toggleAll} className="w-4 h-4" />
                 </th>
-                <th className="px-4 py-3 text-center">Employee</th>
+                <th className="px-4 py-3">
+                <div className="mx-auto w-64 text-left pl-12">Employee</div></th>
                 <th className="px-4 py-3 text-center">Position</th>
                 <th className="px-4 py-3 text-center">Department</th>
                 <th className="px-4 py-3 text-center">Status</th>
@@ -332,17 +357,17 @@ export default function PayrollList() {
                     <input type="checkbox" checked={selected.includes(emp.employeeId)}
                       onChange={() => toggleSelect(emp.employeeId)} className="w-4 h-4" />
                   </td>
-                  <td className="px-4 py-3 text-center">
-                    <div className="inline-flex items-center gap-3 text-left">
-                      <div className="w-9 h-9 bg-blue-600 rounded-full flex items-center justify-center text-white text-xs font-bold">
-                        {emp.firstName?.[0]}{emp.lastName?.[0]}
-                      </div>
-                      <div>
-                        <p className="font-medium text-gray-800">{emp.firstName} {emp.lastName}</p>
-                        <p className="text-xs text-gray-400">{emp.email}</p>
-                      </div>
-                    </div>
-                  </td>
+                                  <td className="px-4 py-3">
+                        <div className="mx-auto w-64 flex items-center gap-3 text-left">
+                          <div className="w-9 h-9 shrink-0 bg-blue-600 rounded-full flex items-center justify-center text-white text-xs font-bold">
+                            {emp.firstName?.[0]}{emp.lastName?.[0]}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-medium text-gray-800 truncate">{emp.firstName} {emp.lastName}</p>
+                            <p className="text-xs text-gray-400 truncate">{emp.email}</p>
+                          </div>
+                        </div>
+                      </td>
                   <td className="px-4 py-3 text-center">{emp.position?.title || '—'}</td>
                   <td className="px-4 py-3 text-center">{emp.position?.department?.name || '—'}</td>
                   <td className="px-4 py-3 text-center">
@@ -352,6 +377,13 @@ export default function PayrollList() {
                   </td>
                   <td className="px-4 py-3 text-center">
                     <div className="flex items-center justify-center gap-2">
+                      {(emp.payrollStatus === 'GENERATED' || emp.payrollStatus === 'APPROVED') && (
+                        <button onClick={() => setPreviewTarget({ employeeId: emp.employeeId })}
+                          title="Quick preview"
+                          className="border border-blue-600 text-blue-600 hover:bg-blue-50 text-xs px-2 py-1.5 rounded-lg">
+                          <i className="bi bi-eye"></i>
+                        </button>
+                      )}
                       <button onClick={() => goToPayslip(emp.employeeId)}
                         className="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-1.5 rounded-lg">
                         Payslip
@@ -417,6 +449,15 @@ export default function PayrollList() {
             </div>
           </div>
         </div>
+      )}
+      {previewTarget && (
+        <PayslipPreviewModal
+          employeeId={previewTarget.employeeId}
+          weekStart={toYMD(rangeStart)}
+          weekEnd={toYMD(rangeEnd)}
+          onClose={() => setPreviewTarget(null)}
+          onViewFull={() => { const id = previewTarget.employeeId; setPreviewTarget(null); goToPayslip(id) }}
+        />
       )}
     </Layout>
   )

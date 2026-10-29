@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import DatePicker from 'react-datepicker'
 import 'react-datepicker/dist/react-datepicker.css'
 import ExcelJS from 'exceljs'
@@ -8,6 +9,7 @@ import autoTable from 'jspdf-autotable'
 import Layout from '../../components/Layout'
 import MultiSelectDropdown from '../../components/MultiSelectDropdown'
 import PayslipSummaryGrid from './PayslipSummaryGrid'
+import PayslipPreviewModal from '../../components/PayslipPreviewModal'
 import { getCombinedSummary, getPayrollTotals, getAttendanceSummary } from '../../services/reportService'
 import { getDepartments } from '../../services/departmentService'
 import { getPositions } from '../../services/positionService'
@@ -78,6 +80,7 @@ function PageControls({
 }
 
 export default function Reports() {
+  const navigate = useNavigate()
   const today        = new Date()
   const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1)
   const currentUser  = getUser()
@@ -115,6 +118,11 @@ export default function Reports() {
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [deleteReason, setDeleteReason] = useState('')
   const [deleting, setDeleting] = useState(false)
+
+  // Quick-look preview — only meaningful for a real GENERATED/APPROVED
+  // payroll, not a live-computed "preview" placeholder row (r.isPreview),
+  // which has no saved payroll behind it to actually look at.
+  const [previewTarget, setPreviewTarget] = useState(null) // { employeeId, weekStart, weekEnd }
 
   useEffect(() => {
     if (!isEmployee) {
@@ -721,9 +729,7 @@ export default function Reports() {
                         ))}
                         <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Total Deductions</th>
                         <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Net Pay</th>
-                        {isSuperAdmin && (
-                          <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Action</th>
-                        )}
+                        <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -780,17 +786,24 @@ export default function Reports() {
                           })}
                           <td className="px-4 py-3 text-center text-red-600">₱{r.totalDeductions?.toFixed(2)}</td>
                           <td className="px-4 py-3 text-center text-blue-700 font-bold">₱{r.netPay?.toFixed(2)}</td>
-                          {isSuperAdmin && (
-                            <td className="px-4 py-3 text-center">
-                              {!r.isPreview && r.payrollId > 0 && (
+                          <td className="px-4 py-3 text-center">
+                            <div className="flex items-center justify-center gap-2">
+                              {!r.isPreview && (r.status === 'GENERATED' || r.status === 'APPROVED') && (
+                                <button onClick={() => setPreviewTarget({ employeeId: r.employeeId, weekStart: r.weekStart, weekEnd: r.weekEnd })}
+                                  title="Quick preview"
+                                  className="border border-blue-600 text-blue-600 hover:bg-blue-50 text-xs px-2 py-1.5 rounded-lg">
+                                  <i className="bi bi-eye"></i>
+                                </button>
+                              )}
+                              {isSuperAdmin && !r.isPreview && r.payrollId > 0 && (
                                 <button onClick={() => openDeleteConfirm(r)}
                                   title="Delete this payroll"
                                   className="border border-red-600 text-red-600 hover:bg-red-50 text-xs px-2 py-1.5 rounded-lg">
                                   <i className="bi bi-trash"></i>
                                 </button>
                               )}
-                            </td>
-                          )}
+                            </div>
+                          </td>
                         </tr>
                       ))}
                       {filteredPayroll.length === 0 && !loading && (
@@ -819,7 +832,7 @@ export default function Reports() {
                           ))}
                           <td className="px-4 py-3 text-center text-red-600">₱{payrollFooterTotals.totalDeductions.toFixed(2)}</td>
                           <td className="px-4 py-3 text-center text-blue-700">₱{payrollFooterTotals.netPay.toFixed(2)}</td>
-                          {isSuperAdmin && <td className="px-4 py-3"></td>}
+                          <td className="px-4 py-3"></td>
                         </tr>
                       )}
                     </tbody>
@@ -954,6 +967,19 @@ export default function Reports() {
             </div>
           </div>
         </div>
+      )}
+      {previewTarget && (
+        <PayslipPreviewModal
+          employeeId={previewTarget.employeeId}
+          weekStart={previewTarget.weekStart}
+          weekEnd={previewTarget.weekEnd}
+          onClose={() => setPreviewTarget(null)}
+          onViewFull={() => {
+            const { employeeId, weekStart, weekEnd } = previewTarget
+            setPreviewTarget(null)
+            navigate(`/payroll/payslip/${employeeId}?weekStart=${weekStart}&weekEnd=${weekEnd}`)
+          }}
+        />
       )}
     </Layout>
   )

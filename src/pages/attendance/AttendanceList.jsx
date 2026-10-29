@@ -7,6 +7,8 @@ import jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import Layout from '../../components/Layout'
 import MultiSelectDropdown from '../../components/MultiSelectDropdown'
+import ManualEntryModal from '../../components/ManualEntryModal'
+import ReviewCell from '../../components/ReviewCell'
 import { getDepartments } from '../../services/departmentService'
 import { getPositions } from '../../services/positionService'
 import { getUser } from '../../services/authService'
@@ -30,6 +32,7 @@ export default function AttendanceList() {
   const [showReport, setShowReport]       = useState(false)
   const [showOverwrite, setShowOverwrite] = useState(false)
   const [pendingFile, setPendingFile]     = useState(null)
+  const [showManualEntry, setShowManualEntry] = useState(false)
   const fileRef                           = useRef(null)
   const hasFetched                        = useRef(false)
   const pageSize                          = 40
@@ -105,31 +108,59 @@ export default function AttendanceList() {
     ? positions
     : positions.filter(p => filterDeptIds.includes(p.department?.departmentId))
 
-  const doUpload = async (file, forceOverwrite = false) => {
+  const doUpload = async (file, forceOverwrite = false, preview = false) => {
     const token    = localStorage.getItem('token')
     const formData = new FormData()
     formData.append('file', file)
     const res = await fetch(
-      `/api/attendances/upload?forceOverwrite=${forceOverwrite}`,
+      `/api/attendances/upload?forceOverwrite=${forceOverwrite}&preview=${preview}`,
       { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: formData }
     )
     return res.json()
   }
 
+  // Selecting a file now previews it first — nothing is written yet.
+  // Confirming from the preview (handleConfirmFromPreview, below) is what
+  // actually commits. Reuses the existing pendingFile/importResult/
+  // showReport state rather than adding parallel preview-only state: the
+  // Report modal renders differently based on importResult.preview.
   const handleUpload = async e => {
     e.preventDefault()
     const file = fileRef.current?.files[0]
     if (!file) return
     setUploading(true); setError('')
     try {
-      const result = await doUpload(file, false)
+      const result = await doUpload(file, false, true)
       if (result.message) { setError('❌ ' + result.message); setShowUpload(false); return }
       setImportResult(result)
+      setPendingFile(file)
+      setShowUpload(false)
+      setShowReport(true)
+    } catch (err) {
+      setError('❌ Preview failed: ' + err.message)
+    } finally { setUploading(false) }
+  }
+
+  // Called from the preview screen's "Confirm Import" button — this is the
+  // actual commit. If it turns out there are duplicates (same read the
+  // preview already showed, re-checked fresh in case anything changed since
+  // the preview was generated), falls through to the existing overwrite
+  // confirmation flow exactly as a direct upload always has.
+  const handleConfirmFromPreview = async () => {
+    if (!pendingFile) return
+    setUploading(true)
+    try {
+      const result = await doUpload(pendingFile, false, false)
+      if (result.message) { setError('❌ ' + result.message); setShowReport(false); return }
+      setImportResult(result)
       if (result.hasDuplicates) {
-        setPendingFile(file); setShowUpload(false); setShowOverwrite(true)
+        setShowReport(false)
+        setShowOverwrite(true)
+        // pendingFile stays set — handleForceOverwrite (below) already uses it
       } else {
-        setShowUpload(false); setShowReport(true); setSuccess('')
+        setSuccess('')
         if (startDate && endDate) fetchAttendance(startDate, endDate)
+        setPendingFile(null)
       }
     } catch (err) {
       setError('❌ Upload failed: ' + err.message)
@@ -145,6 +176,19 @@ export default function AttendanceList() {
       if (startDate && endDate) fetchAttendance(startDate, endDate)
     } catch (err) { setError('❌ Overwrite failed: ' + err.message) }
     finally { setUploading(false); setPendingFile(null) }
+  }
+
+  // Manual entry now stays open after each save so an admin can add several
+  // records in a row without losing the Department/Position filters — only
+  // the per-record fields (employee, date, time, status) reset. The report
+  // modal is skipped for individual saves (too heavy for a 1-row result);
+  // the table just refreshes quietly in the background after each save.
+  const handleManualEntrySaved = () => {
+    if (startDate && endDate) fetchAttendance(startDate, endDate)
+  }
+
+  const handleManualEntryDone = () => {
+    setShowManualEntry(false)
   }
 
   const handleDownloadTemplate = async () => {
@@ -252,6 +296,10 @@ export default function AttendanceList() {
         </h2>
         {!isEmployee && (
           <div className="flex gap-2">
+            <button onClick={() => setShowManualEntry(true)}
+              className="border border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium px-4 py-2 rounded-lg flex items-center gap-2 transition">
+              <i className="bi bi-plus-lg"></i> Add record
+            </button>
             <button onClick={handleDownloadTemplate}
               className="border border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium px-4 py-2 rounded-lg flex items-center gap-2 transition">
               <i className="bi bi-download"></i> Template
@@ -366,6 +414,18 @@ export default function AttendanceList() {
                       {row.isRestDay && <i className="bi bi-moon-stars mr-1"></i>}
                       {row.isRestDay ? 'REST DAY' : (row.status ?? '—')}
                     </span>
+                    <ReviewCell
+                      employeeId={row.employeeNumericId}
+                      date={row.logDate}
+                      regularHours={row.regularHours}
+                      overtimeHours={row.overtimeHours}
+                      lateHours={row.lateHours}
+                      status={row.status}
+                      needsReview={row.needsReview}
+                      isReviewed={row.isReviewed}
+                      canReview={!isEmployee}
+                      onReviewed={() => startDate && endDate && fetchAttendance(startDate, endDate)}
+                    />
                   </td>
                 </tr>
               ))}
@@ -422,7 +482,7 @@ export default function AttendanceList() {
                   className="px-5 py-2 rounded-lg border border-gray-200 text-sm text-gray-600 hover:bg-gray-50">Cancel</button>
                 <button type="submit" disabled={uploading}
                   className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium">
-                  {uploading ? 'Uploading...' : 'Upload'}
+                  {uploading ? 'Reading file...' : 'Preview'}
                 </button>
               </div>
             </form>
@@ -474,56 +534,158 @@ export default function AttendanceList() {
       )}
 
       {/* Import Report Modal */}
-      {showReport && importResult && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg">
-            <div className="flex justify-between items-center px-6 py-4 border-b">
-              <h5 className="font-semibold text-gray-800 text-lg">Import Report</h5>
-              <button onClick={() => setShowReport(false)} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
-            </div>
-            <div className="px-6 py-5">
-              <div className="grid grid-cols-3 gap-3 mb-4">
-                <div className="bg-green-50 border border-green-200 rounded-lg p-3 text-center">
-                  <p className="text-2xl font-bold text-green-700">{importResult.imported}</p>
-                  <p className="text-xs text-green-600 mt-1">Imported</p>
-                </div>
-                <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 text-center">
-                  <p className="text-2xl font-bold text-yellow-700">{importResult.overwritten}</p>
-                  <p className="text-xs text-yellow-600 mt-1">Overwritten</p>
-                </div>
-                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-center">
-                  <p className="text-2xl font-bold text-red-600">{importResult.notFound?.length ?? 0}</p>
-                  <p className="text-xs text-red-500 mt-1">Not Found</p>
-                </div>
-              </div>
-              {importResult.notFound?.length > 0 && (
-                <div className="mb-3">
-                  <p className="text-xs font-semibold text-gray-600 mb-1">⚠️ Not matched in system:</p>
-                  <div className="bg-red-50 rounded-lg px-3 py-2 max-h-28 overflow-y-auto">
-                    {importResult.notFound.map((n, i) => <p key={i} className="text-xs text-red-600">{n}</p>)}
-                  </div>
-                </div>
-              )}
-              {importResult.errors?.length > 0 && (
-                <div className="mb-3">
-                  <p className="text-xs font-semibold text-gray-600 mb-1">❌ Errors:</p>
-                  <div className="bg-red-50 rounded-lg px-3 py-2">
-                    {importResult.errors.map((e, i) => <p key={i} className="text-xs text-red-600">{e}</p>)}
-                  </div>
-                </div>
-              )}
-              {importResult.imported > 0 && !importResult.notFound?.length && (
-                <div className="bg-green-50 border border-green-200 rounded-lg px-4 py-3 text-sm text-green-700">
-                  ✅ File imported successfully!
-                </div>
-              )}
-            </div>
-            <div className="flex justify-end px-6 py-4 border-t">
-              <button onClick={() => setShowReport(false)}
-                className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">Done</button>
-            </div>
+      {/* Import Report Modal */}
+{showReport && importResult && (
+  <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg">
+      <div className="flex justify-between items-center px-6 py-4 border-b">
+        <div>
+          <h5 className="font-semibold text-gray-800 text-lg">
+            {importResult.preview ? 'Preview — Nothing Saved Yet' : 'Import Report'}
+          </h5>
+          {importResult.preview && (
+            <p className="text-xs text-gray-500 mt-0.5">Review below, then confirm to actually save these records.</p>
+          )}
+        </div>
+        <button onClick={() => { setShowReport(false); if (importResult.preview) setPendingFile(null) }}
+          className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+      </div>
+      <div className="px-6 py-5 max-h-[70vh] overflow-y-auto">
+        <div className="grid grid-cols-4 gap-2 mb-4">
+          <div className="bg-green-50 border border-green-200 rounded-lg p-3 text-center">
+            <p className="text-2xl font-bold text-green-700">{importResult.imported}</p>
+            <p className="text-xs text-green-600 mt-1">{importResult.preview ? 'Will Import' : 'Imported'}</p>
+          </div>
+          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 text-center">
+            <p className="text-2xl font-bold text-yellow-700">{importResult.overwritten}</p>
+            <p className="text-xs text-yellow-600 mt-1">{importResult.preview ? 'Will Overwrite' : 'Overwritten'}</p>
+          </div>
+          <div className="bg-orange-50 border border-orange-200 rounded-lg p-3 text-center">
+            <p className="text-2xl font-bold text-orange-600">{importResult.skipped ?? 0}</p>
+            <p className="text-xs text-orange-500 mt-1">Skipped</p>
+          </div>
+          <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-center">
+            <p className="text-2xl font-bold text-red-600">{importResult.notFound?.length ?? 0}</p>
+            <p className="text-xs text-red-500 mt-1">Not Found</p>
           </div>
         </div>
+
+        {/* Preview mode's Skipped count includes duplicates that a real
+            upload would instead route through the separate Overwrite
+            confirmation modal — so the preview needs to show WHICH rows
+            those are directly, rather than just a number with no detail. */}
+        {importResult.duplicates?.length > 0 && (
+          <div className="mb-3">
+            <p className="text-xs font-semibold text-gray-600 mb-1">
+              ⚠️ {importResult.preview ? 'Will be skipped as duplicates (unless overwritten)' : 'Duplicates'}:
+            </p>
+            <div className="bg-yellow-50 border border-yellow-100 rounded-lg px-3 py-2 max-h-32 overflow-y-auto">
+              {importResult.duplicates.map((d, i) => (
+                <p key={i} className="text-xs text-yellow-700 mb-1 last:mb-0">{d.employeeName} — {d.date}</p>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {importResult.errors?.length > 0 && (
+          <div className="mb-3">
+            <p className="text-xs font-semibold text-gray-600 mb-1">❌ Errors:</p>
+            <div className="bg-red-50 rounded-lg px-3 py-2 max-h-32 overflow-y-auto">
+              {importResult.errors.map((e, i) => <p key={i} className="text-xs text-red-600 mb-1 last:mb-0">{e}</p>)}
+            </div>
+          </div>
+        )}
+
+        {importResult.notFound?.length > 0 && (
+          <div className="mb-3">
+            <p className="text-xs font-semibold text-gray-600 mb-1">🔍 Not matched in system:</p>
+            <div className="bg-red-50 rounded-lg px-3 py-2 max-h-28 overflow-y-auto">
+              {importResult.notFound.map((n, i) => <p key={i} className="text-xs text-red-600 mb-1 last:mb-0">{n}</p>)}
+            </div>
+          </div>
+        )}
+
+        {/* FIX: warnings were being returned by the backend but never
+            rendered anywhere — this is why rows silently "disappeared"
+            with no visible explanation even though the API told you why. */}
+        {importResult.warnings?.length > 0 && (
+          <div className="mb-3">
+            <p className="text-xs font-semibold text-gray-600 mb-1">⚠️ Warnings — review these rows:</p>
+            <div className="bg-yellow-50 border border-yellow-100 rounded-lg px-3 py-2 max-h-40 overflow-y-auto">
+              {importResult.warnings.map((w, i) => <p key={i} className="text-xs text-yellow-700 mb-1 last:mb-0">{w}</p>)}
+            </div>
+          </div>
+        )}
+
+        {importResult.details?.length > 0 && (
+          <details className="mb-3">
+            <summary className="text-xs font-semibold text-gray-600 mb-1 cursor-pointer select-none">
+              📋 Row-by-row {importResult.preview ? 'preview' : 'detail'} ({importResult.details.length})
+            </summary>
+            <div className="bg-gray-50 rounded-lg px-3 py-2 max-h-40 overflow-y-auto mt-1">
+              {importResult.details.map((d, i) => (
+                <p key={i} className="text-xs text-gray-600 mb-1 last:mb-0">
+                  {d.employeeName} — {d.date} — <span className="font-medium">{d.status}</span>: {d.message}
+                </p>
+              ))}
+            </div>
+          </details>
+        )}
+
+        {/* FIX: previously this only showed when imported > 0, so a run
+            that produced only warnings/skips (imported === 0, no errors,
+            no notFound) rendered a completely blank report with zero
+            explanation — exactly the case you hit. Now every outcome has
+            a matching message. */}
+        {importResult.imported === 0 && importResult.overwritten === 0 &&
+         !importResult.errors?.length && !importResult.notFound?.length &&
+         !importResult.warnings?.length && (
+          <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm text-gray-500">
+            No rows were processed. The file may be empty or in an unrecognized format.
+          </div>
+        )}
+
+        {importResult.imported === 0 && importResult.overwritten === 0 &&
+         (importResult.warnings?.length > 0) &&
+         !importResult.errors?.length && !importResult.notFound?.length && (
+          <div className="bg-yellow-50 border border-yellow-200 rounded-lg px-4 py-3 text-sm text-yellow-700">
+            ⚠️ Nothing was imported — every row was skipped. See warnings above for why.
+          </div>
+        )}
+
+        {(importResult.imported > 0 || importResult.overwritten > 0) &&
+         !importResult.errors?.length && !importResult.notFound?.length && (
+          <div className="bg-green-50 border border-green-200 rounded-lg px-4 py-3 text-sm text-green-700">
+            {importResult.preview
+              ? `✅ Ready to import${importResult.warnings?.length ? ' — check warnings above first' : ''}. Nothing has been saved yet.`
+              : `✅ File processed${importResult.warnings?.length ? ' — check warnings above for rows that need review' : ' successfully'}.`}
+          </div>
+        )}
+      </div>
+      <div className="flex justify-end gap-3 px-6 py-4 border-t">
+        {importResult.preview ? (
+          <>
+            <button onClick={() => { setShowReport(false); setPendingFile(null) }}
+              className="px-5 py-2 rounded-lg border border-gray-200 text-sm text-gray-600 hover:bg-gray-50">Cancel</button>
+            <button onClick={handleConfirmFromPreview} disabled={uploading}
+              className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium">
+              {uploading ? 'Saving...' : 'Confirm Import'}
+            </button>
+          </>
+        ) : (
+          <button onClick={() => setShowReport(false)}
+            className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">Done</button>
+        )}
+      </div>
+    </div>
+  </div>
+)}
+      {/* Manual entry modal — admins/clerks/site admins only */}
+      {showManualEntry && !isEmployee && (
+        <ManualEntryModal
+          onClose={handleManualEntryDone}
+          onSaved={handleManualEntrySaved}
+        />
       )}
     </Layout>
   )

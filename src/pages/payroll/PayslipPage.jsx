@@ -5,6 +5,7 @@ import 'react-datepicker/dist/react-datepicker.css'
 import jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import Layout from '../../components/Layout'
+import ReviewCell from '../../components/ReviewCell'
 import { getPayslip, savePayslip, deletePayroll } from '../../services/payrollService'
 import { getEarnings, getDeductions } from '../../services/settingsService'
 import { getUser } from '../../services/authService'
@@ -23,6 +24,7 @@ export default function PayslipPage() {
   const navigate                = useNavigate()
   const user                    = getUser()
   const isSuperAdmin            = user?.systemRole === 'SUPER_ADMIN'
+  const isEmployeeRole          = user?.systemRole === 'EMPLOYEE'
 
   const initWeekStart = searchParams.get('weekStart') || getDefaultWeek().weekStart
   const initWeekEnd   = searchParams.get('weekEnd')   || getDefaultWeek().weekEnd
@@ -66,31 +68,37 @@ export default function PayslipPage() {
     getDeductions().then(r => setDeductionCatalog(r.data)).catch(console.error)
   }, [])
 
-  useEffect(() => {
+  const loadPayslip = async (isCancelled = () => false) => {
     if (!rangeStart || !rangeEnd) return
+    setLoading(true)
+    try {
+      const res = await getPayslip(employeeId, toYMD(rangeStart), toYMD(rangeEnd))
+      if (isCancelled()) return
+      setData(res.data)
+      setBasicPay(res.data.basicPay)
+      setEarnings(res.data.earnings.map(e => ({ ...e })))
+      setDeductions(res.data.deductions.map(d => ({ ...d })))
+      setRemarks(res.data.remarks || '')
+      setSnapshot({
+        basicPay: res.data.basicPay,
+        earnings: res.data.earnings.map(e => ({ ...e })),
+        deductions: res.data.deductions.map(d => ({ ...d })),
+        remarks: res.data.remarks || ''
+      })
+      setEditMode(false)
+    } catch (err) { console.error(err) }
+    finally { if (!isCancelled()) setLoading(false) }
+  }
+
+  useEffect(() => {
     let cancelled = false
-    const load = async () => {
-      setLoading(true)
-      try {
-        const res = await getPayslip(employeeId, toYMD(rangeStart), toYMD(rangeEnd))
-        if (!cancelled) {
-          setData(res.data)
-          setBasicPay(res.data.basicPay)
-          setEarnings(res.data.earnings.map(e => ({ ...e })))
-          setDeductions(res.data.deductions.map(d => ({ ...d })))
-          setRemarks(res.data.remarks || '')
-          setSnapshot({
-            basicPay: res.data.basicPay,
-            earnings: res.data.earnings.map(e => ({ ...e })),
-            deductions: res.data.deductions.map(d => ({ ...d })),
-            remarks: res.data.remarks || ''
-          })
-          setEditMode(false)
-        }
-      } catch (err) { console.error(err) }
-      finally { if (!cancelled) setLoading(false) }
-    }
-    load()
+    // Deferred via a microtask rather than called directly: loadPayslip's
+    // first statement is setLoading(true), which would otherwise execute
+    // synchronously within this effect's own call stack (before any await)
+    // and trip react-hooks/set-state-in-effect. Deferring one microtask is
+    // imperceptible to the user but keeps the state update out of the
+    // effect's synchronous body.
+    Promise.resolve().then(() => loadPayslip(() => cancelled))
     return () => { cancelled = true }
   }, [employeeId, rangeStart, rangeEnd])
 
@@ -359,8 +367,15 @@ export default function PayslipPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto mb-6">
-        <div className="px-4 py-3 border-b">
+        <div className="px-4 py-3 border-b flex items-center justify-between">
           <h3 className="font-semibold text-gray-700">Attendance Summary</h3>
+          {data.attendanceList.some(a => a.needsReview) && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-yellow-700 bg-yellow-100 px-2.5 py-1 rounded-full">
+              <i className="bi bi-exclamation-triangle-fill"></i>
+              {data.attendanceList.filter(a => a.needsReview).length} day
+              {data.attendanceList.filter(a => a.needsReview).length > 1 ? 's' : ''} need review — pay figures below use the system's suggestion until confirmed
+            </span>
+          )}
         </div>
         <table className="w-full text-sm min-w-max">
           <thead className="bg-gray-50">
@@ -386,6 +401,18 @@ export default function PayslipPage() {
                   <span className={`px-2 py-0.5 rounded text-xs font-semibold ${statusBadge(a.status)}`}>
                     {a.status ?? '—'}
                   </span>
+                  <ReviewCell
+                    employeeId={a.employeeNumericId}
+                    date={a.logDate}
+                    regularHours={a.regularHours}
+                    overtimeHours={a.overtimeHours}
+                    lateHours={a.lateHours}
+                    status={a.status}
+                    needsReview={a.needsReview}
+                    isReviewed={a.isReviewed}
+                    canReview={!isEmployeeRole}
+                    onReviewed={() => loadPayslip()}
+                  />
                 </td>
               </tr>
             ))}

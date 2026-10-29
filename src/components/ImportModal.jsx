@@ -17,7 +17,19 @@ export default function ImportModal({ title, templateUrl, uploadUrl, onClose, on
     const url  = URL.createObjectURL(blob)
     const a    = document.createElement('a')
     a.href     = url
-    a.download = templateUrl.split('/').pop() + '.xlsx'
+    // Use the filename the server actually sent (Content-Disposition), e.g.
+    // "employee_template.xlsx" or "position_template.xlsx". The previous
+    // `templateUrl.split('/').pop() + '.xlsx'` always resolved to the same
+    // literal "template.xlsx" for every caller of this shared modal — since
+    // every templateUrl here ends in the segment "template" — so downloads
+    // from the Employees and Positions import dialogs were indistinguishable
+    // and silently overwrote one another in the browser's Downloads folder.
+    // It also broke outright for any templateUrl with a query string or
+    // trailing slash, since pop() would return "" or "?v=2" instead of a
+    // real name.
+    const disposition = res.headers.get('Content-Disposition') || ''
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^;"]+)"?/i)
+    a.download = match ? decodeURIComponent(match[1]) : 'template.xlsx'
     a.click()
   }
 
@@ -35,7 +47,12 @@ export default function ImportModal({ title, templateUrl, uploadUrl, onClose, on
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }
       })
       setResult(res.data)
-      onSuccess()
+      // Only refresh the parent's table when something actually imported —
+      // previously this ran unconditionally, even on a fully-failed upload
+      // (0 imported, all rows skipped/errored), which triggered a pointless
+      // refresh and risked the parent tearing down state/closing the modal
+      // before the person could see why every row failed.
+      if (res.data.imported > 0) onSuccess?.(res.data)
     } catch (err) {
       setError(err.response?.data?.message || 'Upload failed.')
     } finally {
@@ -88,6 +105,26 @@ export default function ImportModal({ title, templateUrl, uploadUrl, onClose, on
                 <p className="text-xs text-yellow-600 mt-1">Skipped</p>
               </div>
             </div>
+
+            {/* Rows that imported but need a second look — e.g. an
+                overnight shift where Time Out is earlier than Time In, or a
+                Time In that was discarded because Status said ABSENT.
+                Sourced from AttendanceImportResultDto.Warnings, which
+                existed on the backend already but was never rendered here —
+                a successful-but-flagged row looked identical to a plain
+                success with no explanation of what to double check. */}
+            {result.warnings?.length > 0 && (
+              <div className="mb-3">
+                <p className="text-xs font-semibold text-gray-600 mb-1 flex items-center gap-1.5">
+                  <i className="bi bi-exclamation-triangle text-amber-500"></i>
+                  Please verify ({result.warnings.length}):
+                </p>
+                <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 max-h-32 overflow-y-auto">
+                  {result.warnings.map((w, i) => <p key={i} className="text-xs text-amber-700">{w}</p>)}
+                </div>
+              </div>
+            )}
+
             {result.errors?.length > 0 && (
               <div className="mb-3">
                 <p className="text-xs font-semibold text-gray-600 mb-1">Issues:</p>
@@ -96,6 +133,7 @@ export default function ImportModal({ title, templateUrl, uploadUrl, onClose, on
                 </div>
               </div>
             )}
+
             <div className="flex justify-end pt-4 border-t">
               <button onClick={onClose}
                 className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">Done</button>

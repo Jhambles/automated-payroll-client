@@ -24,6 +24,7 @@ const FORMULA_VARIABLES = [
   ['otHours',       'Total overtime hours'],
   ['monthlySalary', 'Monthly salary (MONTHLY-basis)'],
   ['restDayHours',  'Total rest-day hours worked'],
+  ['lateHours',     'Total late hours for the period'],
   ['value',         'The Value field above'],
 ]
 
@@ -118,7 +119,7 @@ function PayslipConfigTab() {
   }, [refresh])
 
   const handleDeleteConfig = async id => {
-    if (deletingIds.includes(id)) return // already deleting this row (solo or as part of a bulk op) — ignore the repeat click
+    if (deletingIds.includes(id)) return
     if (!confirm('Delete this configuration?')) return
     setDeletingIds(ids => [...ids, id])
     try {
@@ -507,9 +508,6 @@ function PayslipConfigTab() {
             {globalConfigs.map(cfg => (
               <div key={cfg.id} className="p-4 flex justify-between items-center bg-blue-50/40 hover:bg-blue-50 transition-colors">
                 <div className="flex items-start gap-3">
-                  {/* Selection checkbox only matters once there's more than
-                      one row to disambiguate — shown always for consistency
-                      with the other tables. */}
                   <input type="checkbox"
                     checked={selectedGlobalConfigIds.includes(cfg.id)}
                     onChange={() => toggleGlobalConfigSelected(cfg.id)}
@@ -573,8 +571,6 @@ function PayslipConfigTab() {
               </div>
             )}
           </div>
-          {/* Bounded + scrollable — previously this list had no container at
-              all and just grew the page indefinitely as duplicate rows piled up. */}
           <div className="max-h-80 overflow-y-auto divide-y divide-gray-100">
             {deptConfigs.map(cfg => (
               <div key={cfg.id} className="p-4 flex justify-between items-center hover:bg-teal-50/50 transition-colors">
@@ -718,8 +714,6 @@ function PayslipConfigTab() {
                   </td>
                   <td className="px-4 py-3 text-center font-medium">
                     <div className="flex flex-wrap gap-1 justify-center">
-                      {/* Full-department groups collapse into one badge each
-                          instead of listing every position individually. */}
                       {groups.map(g => (
                         <span key={g.deptId} className="bg-teal-100 text-teal-700 text-xs px-2 py-0.5 rounded-full font-medium">
                           <i className="bi bi-building mr-1"></i>{g.name} ({g.count})
@@ -860,8 +854,6 @@ function SettingFormModal({ title, type, initial, onClose, onSave }) {
     setForm(f => ({ ...f, [name]: t === 'checkbox' ? checked : value }))
   }
 
-  // Inserts a variable token at the current cursor position in the Formula
-  // textarea, so admins never have to remember/spell variable names by hand.
   const insertVariable = varName => {
     const el = formulaRef.current
     const current = form.formula || ''
@@ -873,7 +865,6 @@ function SettingFormModal({ title, type, initial, onClose, onSave }) {
     const end = el.selectionEnd ?? current.length
     const next = current.slice(0, start) + varName + current.slice(end)
     setForm(f => ({ ...f, formula: next }))
-    // Restore focus + cursor position after the value updates and re-renders
     requestAnimationFrame(() => {
       el.focus()
       const pos = start + varName.length
@@ -943,7 +934,6 @@ function SettingFormModal({ title, type, initial, onClose, onSave }) {
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Formula</label>
 
-              {/* Template picker — fills the formula for you, no typing required */}
               <select value={template} onChange={e => applyTemplate(e.target.value)}
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm mb-2 focus:outline-none focus:ring-2 focus:ring-blue-300">
                 {FORMULA_TEMPLATES.map(t => (
@@ -954,6 +944,18 @@ function SettingFormModal({ title, type, initial, onClose, onSave }) {
               <textarea ref={formulaRef} name="formula" value={form.formula ?? ''} onChange={handleChange} rows={3}
                 placeholder="e.g. basicPay * 0.045"
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-300" />
+
+              {type === 'Deduction' && /\blateHours\b/i.test(form.formula ?? '') && (
+                <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                  <p className="text-xs text-amber-800">
+                    <span className="font-semibold">Heads up — possible double deduction:</span> lateness
+                    already reduces Regular Hours (and therefore Basic Pay) automatically. A deduction
+                    formula that also uses <code className="font-mono">lateHours</code> will dock the
+                    employee for the same lateness a second time. Consider whether this deduction is meant
+                    to be an additional penalty on top of the reduced pay, or make sure it isn't a duplicate.
+                  </p>
+                </div>
+              )}
 
               <div className="mt-2 p-3 bg-gray-50 rounded-lg border border-gray-200">
                 <p className="text-xs font-semibold text-gray-600 mb-1.5">
@@ -1032,7 +1034,9 @@ function SettingFormModal({ title, type, initial, onClose, onSave }) {
 function FormulaPreview({ formula }) {
   const [sample, setSample] = useState({
     basicPay: 17500, hourlyRate: 85, regularHours: 96,
-    otHours: 0, monthlySalary: 35000, restDayHours: 0, value: 0
+    otHours: 0, monthlySalary: 35000, restDayHours: 0,
+    lateHours: 0,
+    value: 0
   })
   const [result, setResult] = useState(null)
   const [err, setErr]       = useState('')
@@ -1048,6 +1052,7 @@ function FormulaPreview({ formula }) {
         .replace(/\botHours\b/gi,       String(sample.otHours))
         .replace(/\bmonthlySalary\b/gi, String(sample.monthlySalary))
         .replace(/\brestDayHours\b/gi,  String(sample.restDayHours))
+        .replace(/\blateHours\b/gi,     String(sample.lateHours))
         .replace(/\bvalue\b/gi,         String(sample.value))
 
       // Safe eval using Function constructor — only arithmetic operators and digits remain
@@ -1066,6 +1071,7 @@ function FormulaPreview({ formula }) {
     { key: 'hourlyRate',    label: 'Hourly Rate' },
     { key: 'regularHours',  label: 'Regular Hours' },
     { key: 'otHours',       label: 'OT Hours' },
+    { key: 'lateHours',     label: 'Late Hours' },
     { key: 'monthlySalary', label: 'Monthly Salary' },
     { key: 'restDayHours',  label: 'Rest Day Hours' },
     { key: 'value',         label: 'Value field' },
@@ -1155,7 +1161,7 @@ function PayslipConfigModal({ initial, positions, departments, earnings, deducti
 
   const handleSubmit = async e => {
     e.preventDefault()
-    if (saving) return // already submitting — ignore the repeat click
+    if (saving) return
     if (positionIds.length === 0) {
       setError('Select at least one position — check a department to select everyone in it, or tick individual positions below.')
       return
@@ -1217,7 +1223,6 @@ function PayslipConfigModal({ initial, positions, departments, earnings, deducti
               className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" />
           </div>
 
-          {/* Pay Period — read-only, auto-derived from Position's Pay Basis */}
           <div className={`p-3 rounded-lg border-2 ${mixedBasisWarning ? 'border-orange-300 bg-orange-50' : 'border-blue-200 bg-blue-50'}`}>
             <p className="text-xs font-medium text-gray-500 mb-1 flex items-center gap-1.5">
               <i className="bi bi-info-circle"></i> Pay Period (auto-detected from Position's Pay Basis)
